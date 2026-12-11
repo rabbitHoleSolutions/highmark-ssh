@@ -16,6 +16,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -49,12 +50,29 @@ fun QuickConnectDialog(
 ) {
     val uiState by viewModel.uiState.collectAsState()
 
+    // The host key and auth prompts can only be shown while this form is up.
+    // Tell the ViewModel, so a connect still running after the form is closed
+    // cancels instead of waiting on a prompt nobody can see.
+    DisposableEffect(viewModel) {
+        viewModel.onFormShown()
+        onDispose { viewModel.onFormHidden() }
+    }
+
     // Host key verification dialog
     uiState.hostKeyPrompt?.let { prompt ->
         HostKeyDialog(
             prompt = prompt,
             onAccept = viewModel::acceptHostKey,
             onReject = viewModel::rejectHostKey,
+        )
+    }
+
+    // Keyboard-interactive questions during login (e.g. a TOTP code after the key)
+    uiState.authPrompt?.let { prompt ->
+        AuthPromptDialog(
+            prompt = prompt,
+            onSubmit = viewModel::submitAuthPrompt,
+            onCancel = viewModel::cancelAuthPrompt,
         )
     }
 
