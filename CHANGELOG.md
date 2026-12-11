@@ -5,6 +5,20 @@ All notable changes to Highmark SSH will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Two-factor login: servers that require keyboard-interactive after the key or password (e.g. a TOTP code via PAM)
+  now show the server's questions in a dialog instead of failing
+- Password login works on servers with `PasswordAuthentication no` that ask for the password through PAM
+
+### Changed
+- "Authentication failed" says which step failed: key accepted but code rejected, the server requires another method,
+  or the server doesn't allow this login method
+
+### Fixed
+- Closing the connect form while a host key prompt was pending could leave the connection attempt stuck
+
 ## [1.0.4] - 2026-11-14
 
 ### Added

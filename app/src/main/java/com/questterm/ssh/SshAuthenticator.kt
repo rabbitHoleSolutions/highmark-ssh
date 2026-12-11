@@ -99,7 +99,10 @@ object SshAuthenticator {
 
         val remaining = runCatching { conn.getRemainingAuthMethods(username)?.toList() }.getOrNull().orEmpty()
         Log.w(TAG, "Authentication failed for $username: tried=$tried partial=$partiallyAccepted remaining=$remaining")
-        return Result(success = false, message = failureMessage(auth, tried, partiallyAccepted, remaining, prompter != null))
+        return Result(
+            success = false,
+            message = failureMessage(auth, tried, partiallyAccepted, remaining, canPrompt = prompter != null),
+        )
     }
 
     /** Picks the next method to try, or null when there's nothing more we can do. */

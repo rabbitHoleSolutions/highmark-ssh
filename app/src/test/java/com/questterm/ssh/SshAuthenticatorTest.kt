@@ -165,7 +165,9 @@ class SshAuthenticatorTest {
             server.complete
         }
 
-        val result = SshAuthenticator.authenticate(server.conn, "me", passwordAuth) { _, _, _ -> error("should not prompt") }
+        val result = SshAuthenticator.authenticate(server.conn, "me", passwordAuth) { _, _, _ ->
+            error("should not prompt")
+        }
 
         assertTrue(result.success)
     }
@@ -186,10 +188,12 @@ class SshAuthenticatorTest {
     @Test
     fun `nextMethod never repeats a method and only uses keyboard-interactive when it can`() {
         val all = setOf("publickey", "password", "keyboard-interactive")
-        assertEquals("publickey", SshAuthenticator.nextMethod(keyAuth, all, emptyList(), canPrompt = true))
-        assertEquals("keyboard-interactive", SshAuthenticator.nextMethod(keyAuth, all, listOf("publickey"), canPrompt = true))
-        assertNull(SshAuthenticator.nextMethod(keyAuth, all, listOf("publickey"), canPrompt = false))
-        assertNull(SshAuthenticator.nextMethod(keyAuth, all, listOf("publickey", "keyboard-interactive"), canPrompt = true))
+        fun next(tried: List<String>, canPrompt: Boolean = true) =
+            SshAuthenticator.nextMethod(keyAuth, all, tried, canPrompt)
+        assertEquals("publickey", next(emptyList()))
+        assertEquals("keyboard-interactive", next(listOf("publickey")))
+        assertNull(next(listOf("publickey"), canPrompt = false))
+        assertNull(next(listOf("publickey", "keyboard-interactive")))
     }
 
     @Test

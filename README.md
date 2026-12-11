@@ -30,6 +30,7 @@ A native SSH terminal emulator for Meta Quest headsets, bringing full-featured r
 - **Ed25519 Public Key Authentication** - On-device Ed25519 key pair generation and public key display for passwordless auth
 - **Username@Host Parsing** - Paste `user@host:port` format for quick fill
 - **Clipboard Paste** - Paste into the terminal from the text-selection menu
+- **Two-Factor Login (keyboard-interactive)** - Answers server prompts such as a TOTP verification code after the key or password
 - **Per-Connection Password Memory** - Choose which passwords to remember
 - **Host Key Change Detection** - Warns about potential MITM attacks
 - **Session Cleanup** - Proper SSH session termination on disconnect
@@ -81,6 +82,12 @@ Minimum: Android 10 (API 29)
 4. Tap "Connect"
 
 Each saved connection keeps its own key, separately from any saved password. The key panel says whether it's showing the connection's saved key or a new one, and **Regen** replaces the saved key (you'll need to install the new one on the server).
+
+### Two-Factor Login
+
+Servers that ask for a second step, such as `AuthenticationMethods publickey,keyboard-interactive` with a TOTP module in PAM, are supported. After the key (or password) is accepted, a dialog shows the server's question, e.g. "Verification code". Codes get a numeric keypad and are never saved.
+
+If the server has `PasswordAuthentication no` and asks for the password through PAM instead, the password you entered is sent for you; you only see the questions after it. Kerberos (GSSAPI) isn't supported, so on servers that offer it as an alternative, use a key plus the second factor.
 
 ### Quick Connect
 

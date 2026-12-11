@@ -67,7 +67,8 @@ fun AuthPromptDialog(
                         onValueChange = { answers[i] = it },
                         label = { Text(p.text.trim().trimEnd(':')) },
                         singleLine = true,
-                        visualTransformation = if (p.echo) VisualTransformation.None else PasswordVisualTransformation(),
+                        visualTransformation =
+                            if (p.echo) VisualTransformation.None else PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(
                             keyboardType = keyboardTypeFor(p),
                             imeAction = if (isLast) ImeAction.Done else ImeAction.Next,
