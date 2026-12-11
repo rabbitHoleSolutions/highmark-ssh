@@ -9,6 +9,8 @@ import com.questterm.ssh.CachedConnection
 import com.questterm.ssh.ConnectionCache
 import com.questterm.ssh.CredentialEncryption
 import com.questterm.ssh.SshConnectionManager
+import com.questterm.ssh.AuthCancelledException
+import com.questterm.ssh.InteractivePrompt
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
@@ -242,5 +244,117 @@ class QuickConnectViewModelTest {
 
         viewModel.rejectHostKey()
         assertNull(viewModel.uiState.value.hostKeyPrompt)
+    }
+
+    // --- Prompts during login vs. the connect form being closed ---
+
+    private val codePrompt = AuthPrompt(
+        host = "example.com",
+        name = "",
+        instruction = "",
+        prompts = listOf(InteractivePrompt("Verification code: ", echo = false)),
+    )
+
+    private val hostKeyPrompt = HostKeyPrompt("example.com", 22, "ssh-ed25519", "SHA256:abc", keyChanged = false)
+
+    /** Runs [block] on a background thread, as sshlib does, and returns its result or exception. */
+    private fun <T> onSshThread(block: () -> T): Pair<Thread, java.util.concurrent.atomic.AtomicReference<Result<T>?>> {
+        val result = java.util.concurrent.atomic.AtomicReference<Result<T>?>(null)
+        val thread = Thread { result.set(runCatching(block)) }.apply { start() }
+        return thread to result
+    }
+
+    private fun waitUntil(condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + 5_000
+        while (!condition()) {
+            check(System.currentTimeMillis() < deadline) { "timed out" }
+            Thread.sleep(10)
+        }
+    }
+
+    @Test
+    fun authPromptIsShownAndAnsweredWhileFormIsVisible() {
+        viewModel.onFormShown()
+        val (thread, result) = onSshThread { viewModel.awaitAuthAnswers(codePrompt) }
+
+        waitUntil { viewModel.uiState.value.authPrompt != null }
+        viewModel.submitAuthPrompt(listOf("123456"))
+        thread.join(5_000)
+
+        assertEquals(listOf("123456"), result.get()!!.getOrThrow())
+        assertNull(viewModel.uiState.value.authPrompt)
+    }
+
+    @Test
+    fun cancelButtonReturnsNullWithoutThrowing() {
+        viewModel.onFormShown()
+        val (thread, result) = onSshThread { viewModel.awaitAuthAnswers(codePrompt) }
+
+        waitUntil { viewModel.uiState.value.authPrompt != null }
+        viewModel.cancelAuthPrompt()
+        thread.join(5_000)
+
+        assertNull(result.get()!!.getOrThrow())
+    }
+
+    @Test
+    fun authPromptAfterFormWasClosedFailsFastInsteadOfBlocking() {
+        viewModel.onFormShown()
+        viewModel.onFormHidden()
+
+        val error = runCatching { viewModel.awaitAuthAnswers(codePrompt) }.exceptionOrNull()
+
+        assertTrue(error is AuthCancelledException)
+        assertEquals(QuickConnectViewModel.FORM_CLOSED_AUTH, error!!.message)
+        assertNull(viewModel.uiState.value.authPrompt) // nothing left to pop up when the form reopens
+    }
+
+    @Test
+    fun closingTheFormReleasesAWaitingAuthPrompt() {
+        viewModel.onFormShown()
+        val (thread, result) = onSshThread { viewModel.awaitAuthAnswers(codePrompt) }
+
+        waitUntil { viewModel.uiState.value.authPrompt != null }
+        viewModel.onFormHidden()
+        thread.join(5_000)
+
+        assertFalse(thread.isAlive)
+        assertEquals(QuickConnectViewModel.FORM_CLOSED_AUTH, result.get()!!.exceptionOrNull()?.message)
+        assertNull(viewModel.uiState.value.authPrompt)
+    }
+
+    @Test
+    fun hostKeyPromptAfterFormWasClosedFailsFast() {
+        viewModel.onFormHidden()
+
+        val error = runCatching { viewModel.awaitHostKeyDecision(hostKeyPrompt) }.exceptionOrNull()
+
+        assertEquals(QuickConnectViewModel.FORM_CLOSED_HOST_KEY, error?.message)
+        assertNull(viewModel.uiState.value.hostKeyPrompt)
+    }
+
+    @Test
+    fun closingTheFormReleasesAWaitingHostKeyPrompt() {
+        viewModel.onFormShown()
+        val (thread, result) = onSshThread { viewModel.awaitHostKeyDecision(hostKeyPrompt) }
+
+        waitUntil { viewModel.uiState.value.hostKeyPrompt != null }
+        viewModel.onFormHidden()
+        thread.join(5_000)
+
+        assertFalse(thread.isAlive)
+        assertEquals(QuickConnectViewModel.FORM_CLOSED_HOST_KEY, result.get()!!.exceptionOrNull()?.message)
+    }
+
+    @Test
+    fun rejectingTheHostKeyWhileFormIsVisibleIsAPlainNo() {
+        viewModel.onFormShown()
+        val (thread, result) = onSshThread { viewModel.awaitHostKeyDecision(hostKeyPrompt) }
+
+        waitUntil { viewModel.uiState.value.hostKeyPrompt != null }
+        viewModel.rejectHostKey()
+        thread.join(5_000)
+
+        assertEquals(false, result.get()!!.getOrThrow())
     }
 }

@@ -17,7 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or the server doesn't allow this login method
 
 ### Fixed
-- Closing the connect form while a host key prompt was pending could leave the connection attempt stuck
+- Closing the connect form while a connect was still running could leave it stuck waiting on a host key or login
+  prompt that had nowhere to show; it is now cancelled and says why when the form is reopened
 
 ## [1.0.4] - 2026-11-14
 

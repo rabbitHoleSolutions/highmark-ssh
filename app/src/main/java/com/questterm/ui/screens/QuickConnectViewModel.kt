@@ -14,7 +14,8 @@ import com.questterm.ssh.KnownHostsStore
 import com.questterm.ssh.SshAuth
 import com.questterm.ssh.SshConnectionManager
 import com.questterm.ssh.SshKeyPairs
-import com.questterm.ssh.isAuthCancelled
+import com.questterm.ssh.AuthCancelledException
+import com.questterm.ssh.authCancelledMessage
 import com.questterm.terminal.termux.QuestTermViewClient
 import com.questterm.terminal.termux.SshTerminalSession
 import com.trilead.ssh2.ServerHostKeyVerifier
@@ -79,14 +80,30 @@ class QuickConnectViewModel @Inject constructor(
     @ApplicationContext private val appContext: Context,
 ) : ViewModel() {
 
+    companion object {
+        internal const val FORM_CLOSED_HOST_KEY =
+            "Connection cancelled: the connect form was closed before the host key was confirmed"
+        internal const val FORM_CLOSED_AUTH =
+            "Login cancelled: the connect form was closed while the server was asking for a code"
+    }
+
+
     private val _uiState = MutableStateFlow(QuickConnectUiState())
     val uiState: StateFlow<QuickConnectUiState> = _uiState
 
     /** Set by the verifier on the IO thread, completed by the UI when user responds. */
-    private var hostKeyResponse: CompletableDeferred<Boolean>? = null
+    @Volatile private var hostKeyResponse: CompletableDeferred<Boolean>? = null
 
     /** Same pattern for keyboard-interactive: null answers mean the user cancelled. */
-    private var authPromptResponse: CompletableDeferred<List<String>?>? = null
+    @Volatile private var authPromptResponse: CompletableDeferred<List<String>?>? = null
+
+    /**
+     * Whether the connect form (which hosts the host key and auth prompts) is on
+     * screen. The user can close the form while a connect is still running; a
+     * prompt that arrives after that would have nowhere to show and would block
+     * the SSH thread indefinitely, so the attempt is cancelled instead.
+     */
+    @Volatile private var formVisible = false
 
     /** The keypair backing generatedPublicKey/authMethod == KEY. Not exposed via state
      *  since KeyPair isn't a plain data value; kept alongside it here instead. */
@@ -324,11 +341,71 @@ class QuickConnectViewModel @Inject constructor(
         _uiState.update { it.copy(authPrompt = null) }
     }
 
-    override fun onCleared() {
-        // Never leave the SSH thread blocked on a dialog that no longer exists.
+    /** Called by the connect form when it appears. */
+    fun onFormShown() {
+        formVisible = true
+    }
+
+    /**
+     * Called by the connect form when it goes away. Cancels any prompt that is
+     * waiting for an answer; prompts arriving later fail fast (see [formVisible]).
+     */
+    fun onFormHidden() {
+        // Order matters: clear the flag before releasing the waiters, so a waiter
+        // that wakes up sees the form is gone (see awaitHostKeyDecision).
+        formVisible = false
         authPromptResponse?.complete(null)
         hostKeyResponse?.complete(false)
+        _uiState.update { it.copy(authPrompt = null, hostKeyPrompt = null) }
+    }
+
+    override fun onCleared() {
+        // Never leave the SSH thread blocked on a dialog that no longer exists.
+        onFormHidden()
         super.onCleared()
+    }
+
+    /**
+     * Shows [prompt] and blocks the calling SSH thread until the user accepts or
+     * rejects the host key. Must not be called on the main thread.
+     *
+     * @throws AuthCancelledException if the connect form is closed (or already was)
+     */
+    internal fun awaitHostKeyDecision(prompt: HostKeyPrompt): Boolean {
+        val deferred = CompletableDeferred<Boolean>()
+        // Publish the deferred before checking the flag: onFormHidden() clears the
+        // flag and then completes whatever deferred is published, so one of the two
+        // always notices and we can't miss a close that happens in between.
+        hostKeyResponse = deferred
+        if (!formVisible) throw AuthCancelledException(FORM_CLOSED_HOST_KEY)
+        _uiState.update { it.copy(hostKeyPrompt = prompt) }
+        val accepted = try {
+            runBlocking { deferred.await() }
+        } finally {
+            _uiState.update { it.copy(hostKeyPrompt = null) }
+        }
+        if (!accepted && !formVisible) throw AuthCancelledException(FORM_CLOSED_HOST_KEY)
+        return accepted
+    }
+
+    /**
+     * Shows [prompt] and blocks the calling SSH thread until the user answers.
+     * Returns null if the user pressed Cancel. Must not be called on the main thread.
+     *
+     * @throws AuthCancelledException if the connect form is closed (or already was)
+     */
+    internal fun awaitAuthAnswers(prompt: AuthPrompt): List<String>? {
+        val deferred = CompletableDeferred<List<String>?>()
+        authPromptResponse = deferred // before the flag check; see awaitHostKeyDecision
+        if (!formVisible) throw AuthCancelledException(FORM_CLOSED_AUTH)
+        _uiState.update { it.copy(authPrompt = prompt) }
+        val answers = try {
+            runBlocking { deferred.await() }
+        } finally {
+            _uiState.update { it.copy(authPrompt = null) }
+        }
+        if (answers == null && !formVisible) throw AuthCancelledException(FORM_CLOSED_AUTH)
+        return answers
     }
 
     fun connect(
@@ -373,10 +450,10 @@ class QuickConnectViewModel @Inject constructor(
                 KnownHostsStore.VerifyResult.MATCH -> true
                 KnownHostsStore.VerifyResult.UNKNOWN,
                 KnownHostsStore.VerifyResult.CHANGED -> {
-                    val deferred = CompletableDeferred<Boolean>()
-                    hostKeyResponse = deferred
-                    _uiState.value = _uiState.value.copy(
-                        hostKeyPrompt = HostKeyPrompt(
+                    // Block the IO thread until user responds — this is intentional,
+                    // the SSH handshake can't continue until the key is verified
+                    val accepted = awaitHostKeyDecision(
+                        HostKeyPrompt(
                             host = hostname,
                             port = sshPort,
                             algorithm = keyAlgorithm,
@@ -384,9 +461,6 @@ class QuickConnectViewModel @Inject constructor(
                             keyChanged = result == KnownHostsStore.VerifyResult.CHANGED,
                         ),
                     )
-                    // Block the IO thread until user responds — this is intentional,
-                    // the SSH handshake can't continue until the key is verified
-                    val accepted = runBlocking { deferred.await() }
                     if (accepted) {
                         knownHosts.accept(hostname, sshPort, keyAlgorithm, hostKey)
                     }
@@ -398,12 +472,7 @@ class QuickConnectViewModel @Inject constructor(
         // Keyboard-interactive (e.g. TOTP after a key): show the questions and
         // block the IO thread until the user answers, like the host key prompt.
         val prompter = InteractivePrompter { name, instruction, prompts ->
-            val deferred = CompletableDeferred<List<String>?>()
-            authPromptResponse = deferred
-            _uiState.update {
-                it.copy(authPrompt = AuthPrompt(state.host, name, instruction, prompts))
-            }
-            runBlocking { deferred.await() }
+            awaitAuthAnswers(AuthPrompt(state.host, name, instruction, prompts))
         }
 
         val viewClient = QuestTermViewClient(appContext)
@@ -438,7 +507,7 @@ class QuickConnectViewModel @Inject constructor(
                 _uiState.value = _uiState.value.copy(
                     isConnecting = false,
                     authPrompt = null,
-                    error = if (e.isAuthCancelled()) "Login cancelled" else e.message ?: "Connection failed",
+                    error = e.authCancelledMessage() ?: e.message ?: "Connection failed",
                 )
             }
         }

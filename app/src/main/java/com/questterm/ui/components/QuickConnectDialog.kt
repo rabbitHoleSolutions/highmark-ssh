@@ -50,13 +50,12 @@ fun QuickConnectDialog(
 ) {
     val uiState by viewModel.uiState.collectAsState()
 
-    // If this dialog goes away mid-login, release the SSH thread waiting on a
-    // prompt that can no longer be answered (it would otherwise block forever).
+    // The host key and auth prompts can only be shown while this form is up.
+    // Tell the ViewModel, so a connect still running after the form is closed
+    // cancels instead of waiting on a prompt nobody can see.
     DisposableEffect(viewModel) {
-        onDispose {
-            viewModel.cancelAuthPrompt()
-            viewModel.rejectHostKey()
-        }
+        viewModel.onFormShown()
+        onDispose { viewModel.onFormHidden() }
     }
 
     // Host key verification dialog

@@ -34,12 +34,16 @@ fun interface InteractivePrompter {
 }
 
 /**
- * Thrown from inside the keyboard-interactive callback when the user cancels.
- * sshlib wraps callback exceptions in an IOException, so look for this in the
- * cause chain (see [isAuthCancelled]).
+ * Thrown from inside an sshlib callback (keyboard-interactive or host key) when
+ * the login is cancelled. sshlib wraps callback exceptions in an IOException,
+ * so look for this in the cause chain (see [authCancelledMessage]).
+ * [message] is user-facing.
  */
-class AuthCancelledException : Exception("Login cancelled")
+class AuthCancelledException(message: String = "Login cancelled") : Exception(message)
 
 /** True if [this] or anything in its cause chain is an [AuthCancelledException]. */
-fun Throwable.isAuthCancelled(): Boolean =
-    generateSequence(this) { it.cause }.any { it is AuthCancelledException }
+fun Throwable.isAuthCancelled(): Boolean = authCancelledMessage() != null
+
+/** The user-facing message of the [AuthCancelledException] in [this]'s cause chain, if any. */
+fun Throwable.authCancelledMessage(): String? =
+    generateSequence(this) { it.cause }.filterIsInstance<AuthCancelledException>().firstOrNull()?.message
