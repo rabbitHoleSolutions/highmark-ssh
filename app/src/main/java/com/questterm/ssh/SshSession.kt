@@ -94,6 +94,7 @@ class SshSession(
         cols: Int = 80,
         rows: Int = 24,
         hostKeyVerifier: ServerHostKeyVerifier? = null,
+        interactivePrompter: InteractivePrompter? = null,
     ) = withContext(Dispatchers.IO) {
         Log.d("SshSession", "Connecting to $host:$port...")
 
@@ -102,19 +103,17 @@ class SshSession(
         conn.connect(hostKeyVerifier, 30000, 30000)
         Log.d("SshSession", "Connected, authenticating...")
 
-        val authResult = when (auth) {
-            is SshAuth.Password -> conn.authenticateWithPassword(username, auth.password)
-            is SshAuth.PrivateKey -> conn.authenticateWithPublicKey(username, auth.keyPair)
-        }
-        if (!authResult) {
+        // May take several steps (e.g. key, then a TOTP code via keyboard-interactive).
+        val result = try {
+            SshAuthenticator.authenticate(conn, username, auth, interactivePrompter)
+        } catch (e: Exception) {
             conn.close()
-            // Explicit names: R8 renames the SshAuth classes in release builds.
-            val (method, hint) = when (auth) {
-                is SshAuth.Password -> "password" to "check the username and password"
-                is SshAuth.PrivateKey -> "publickey" to "is this key in ~/.ssh/authorized_keys on the server?"
-            }
-            Log.w("SshSession", "Authentication failed for $username@$host:$port ($method)")
-            throw Exception("Authentication failed: $hint")
+            if (e.isAuthCancelled()) throw AuthCancelledException()
+            throw e
+        }
+        if (!result.success) {
+            conn.close()
+            throw Exception(result.message ?: "Authentication failed")
         }
         Log.d("SshSession", "Authenticated successfully")
 

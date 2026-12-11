@@ -8,10 +8,13 @@ import com.questterm.data.ConnectionHistoryStore
 import com.questterm.data.ConnectionProfile
 import com.questterm.session.SessionManager
 import com.questterm.ssh.ConnectionCache
+import com.questterm.ssh.InteractivePrompt
+import com.questterm.ssh.InteractivePrompter
 import com.questterm.ssh.KnownHostsStore
 import com.questterm.ssh.SshAuth
 import com.questterm.ssh.SshConnectionManager
 import com.questterm.ssh.SshKeyPairs
+import com.questterm.ssh.isAuthCancelled
 import com.questterm.terminal.termux.QuestTermViewClient
 import com.questterm.terminal.termux.SshTerminalSession
 import com.trilead.ssh2.ServerHostKeyVerifier
@@ -35,6 +38,8 @@ data class QuickConnectUiState(
     val isConnecting: Boolean = false,
     val error: String? = null,
     val hostKeyPrompt: HostKeyPrompt? = null,
+    /** Questions the server is asking during login (e.g. a TOTP code), if any. */
+    val authPrompt: AuthPrompt? = null,
     val savedProfiles: List<ConnectionProfile> = emptyList(),
     val rememberPassword: Boolean = false,
     val authMethod: AuthMethod = AuthMethod.PASSWORD,
@@ -54,6 +59,17 @@ data class HostKeyPrompt(
     val keyChanged: Boolean,
 )
 
+/**
+ * A keyboard-interactive round to show the user: the server's questions
+ * (e.g. "Verification code:") for a login in progress. Answers are never saved.
+ */
+data class AuthPrompt(
+    val host: String,
+    val name: String,
+    val instruction: String,
+    val prompts: List<InteractivePrompt>,
+)
+
 @HiltViewModel
 class QuickConnectViewModel @Inject constructor(
     private val sessionManager: SessionManager,
@@ -68,6 +84,9 @@ class QuickConnectViewModel @Inject constructor(
 
     /** Set by the verifier on the IO thread, completed by the UI when user responds. */
     private var hostKeyResponse: CompletableDeferred<Boolean>? = null
+
+    /** Same pattern for keyboard-interactive: null answers mean the user cancelled. */
+    private var authPromptResponse: CompletableDeferred<List<String>?>? = null
 
     /** The keypair backing generatedPublicKey/authMethod == KEY. Not exposed via state
      *  since KeyPair isn't a plain data value; kept alongside it here instead. */
@@ -295,6 +314,23 @@ class QuickConnectViewModel @Inject constructor(
         _uiState.value = _uiState.value.copy(hostKeyPrompt = null)
     }
 
+    fun submitAuthPrompt(answers: List<String>) {
+        authPromptResponse?.complete(answers)
+        _uiState.update { it.copy(authPrompt = null) }
+    }
+
+    fun cancelAuthPrompt() {
+        authPromptResponse?.complete(null)
+        _uiState.update { it.copy(authPrompt = null) }
+    }
+
+    override fun onCleared() {
+        // Never leave the SSH thread blocked on a dialog that no longer exists.
+        authPromptResponse?.complete(null)
+        hostKeyResponse?.complete(false)
+        super.onCleared()
+    }
+
     fun connect(
         windowId: String = SessionManager.DEFAULT_WINDOW_ID,
         onSuccess: () -> Unit,
@@ -359,12 +395,23 @@ class QuickConnectViewModel @Inject constructor(
             }
         }
 
+        // Keyboard-interactive (e.g. TOTP after a key): show the questions and
+        // block the IO thread until the user answers, like the host key prompt.
+        val prompter = InteractivePrompter { name, instruction, prompts ->
+            val deferred = CompletableDeferred<List<String>?>()
+            authPromptResponse = deferred
+            _uiState.update {
+                it.copy(authPrompt = AuthPrompt(state.host, name, instruction, prompts))
+            }
+            runBlocking { deferred.await() }
+        }
+
         val viewClient = QuestTermViewClient(appContext)
         val terminalSession = SshTerminalSession(sshSession, viewClient)
 
         viewModelScope.launch {
             try {
-                terminalSession.connect(hostKeyVerifier = verifier)
+                terminalSession.connect(hostKeyVerifier = verifier, interactivePrompter = prompter)
                 if (state.authMethod == AuthMethod.PASSWORD) {
                     connectionCache.save(state.host, state.port.ifBlank { "22" }, state.username, state.password)
                 }
@@ -390,7 +437,8 @@ class QuickConnectViewModel @Inject constructor(
             } catch (e: Exception) {
                 _uiState.value = _uiState.value.copy(
                     isConnecting = false,
-                    error = e.message ?: "Connection failed",
+                    authPrompt = null,
+                    error = if (e.isAuthCancelled()) "Login cancelled" else e.message ?: "Connection failed",
                 )
             }
         }

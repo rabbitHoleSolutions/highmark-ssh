@@ -2,6 +2,7 @@ package com.questterm.terminal.termux
 
 import android.os.Handler
 import android.os.Looper
+import com.questterm.ssh.InteractivePrompter
 import com.questterm.ssh.SshSession
 import com.questterm.terminal.SessionState
 import com.termux.terminal.TerminalEmulator
@@ -67,10 +68,11 @@ class SshTerminalSession(
         cols: Int = 80,
         rows: Int = 24,
         hostKeyVerifier: ServerHostKeyVerifier? = null,
+        interactivePrompter: InteractivePrompter? = null,
     ) {
         _state.value = SessionState.Connecting()
         try {
-            sshSession.connect(cols, rows, hostKeyVerifier)
+            sshSession.connect(cols, rows, hostKeyVerifier, interactivePrompter)
 
             // Create emulator on main thread since TerminalView reads it there
             // (unless updateSize() already created one with proper view dimensions)
