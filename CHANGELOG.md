@@ -5,6 +5,13 @@ All notable changes to Highmark SSH will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- Typing on a Bluetooth or USB keyboard showed nothing until Enter was pressed, then sent the whole line at once
+  - Physical keyboard keys now go straight to the terminal; the on-screen keyboard works as before, and both can be
+    used in the same session
+
 ## [1.0.4] - 2026-11-14
 
 ### Added

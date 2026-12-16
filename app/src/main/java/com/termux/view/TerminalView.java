@@ -644,8 +644,47 @@ public final class TerminalView extends View {
             /* ctrl+space does not work on some ROMs without this workaround.
                However, this breaks it on devices where it works out of the box. */
             return onKeyDown(keyCode, event);
+        } else if (!event.isSystem() && isHardwareKeyboardEvent(event)) {
+            // Highmark: send physical keyboard keys straight to the terminal, before the IME.
+            //
+            // The terminal presents itself to the IME as a text field (see
+            // onCreateInputConnection), because the Quest keyboard won't open for TYPE_NULL.
+            // With a text field, the IME also takes hardware key presses and turns them into
+            // composing text, which is only sent to the terminal when a key event such as
+            // Enter flushes it. So Bluetooth/USB keyboard input showed up a whole line at a
+            // time. Handling the keys here keeps them away from the IME and sends each one
+            // immediately, the same way upstream Termux gets them with TYPE_NULL. The
+            // on-screen keyboard doesn't produce these events, so it keeps its own path.
+            //
+            // System keys (Back, volume, etc.) are left to the normal path above and below.
+            // The event is consumed even if onKeyDown doesn't use it (a lone Shift, say), so
+            // the IME never receives half of a key sequence.
+            switch (event.getAction()) {
+                case KeyEvent.ACTION_DOWN:
+                case KeyEvent.ACTION_MULTIPLE:
+                    onKeyDown(keyCode, event);
+                    return true;
+                case KeyEvent.ACTION_UP:
+                    onKeyUp(keyCode, event);
+                    return true;
+            }
         }
         return super.onKeyPreIme(keyCode, event);
+    }
+
+    /**
+     * Highmark: whether {@code event} came from a real, full (alphabetic) keyboard, such as a
+     * Bluetooth or USB keyboard, as opposed to the on-screen keyboard or other devices.
+     *
+     * - Events the IME injects, and ones built in code, have no device or a virtual one.
+     * - Requiring a keyboard source with an alphabetic layout leaves out controllers and
+     *   gamepads, which also send key events but only have a few buttons.
+     */
+    static boolean isHardwareKeyboardEvent(KeyEvent event) {
+        InputDevice device = event.getDevice();
+        if (device == null || device.isVirtual()) return false;
+        if ((event.getSource() & InputDevice.SOURCE_KEYBOARD) != InputDevice.SOURCE_KEYBOARD) return false;
+        return device.getKeyboardType() == InputDevice.KEYBOARD_TYPE_ALPHABETIC;
     }
 
     /**
